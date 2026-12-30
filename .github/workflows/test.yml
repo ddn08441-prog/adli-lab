@@ -1,0 +1,82 @@
+name: ADLI Lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      path:
+        description: File to test, for example inbox/20260101-120000.py
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Test file
+        env:
+          FILE: ${{ inputs.path }}
+        run: |
+          echo "===ADLI-RESULT-BEGIN==="
+          trap 'echo; echo "===ADLI-RESULT-END==="' EXIT
+          exec 2>&1
+          case "$FILE" in
+            inbox/*) ;;
+            *) echo "Path must be inside inbox/"; exit 1 ;;
+          esac
+          test -f "$FILE" || { echo "File not found: $FILE"; exit 1; }
+          case "$FILE" in
+            *.py)
+              python3 -m py_compile "$FILE"
+              echo "Syntax OK. Running:"
+              timeout 300 python3 "$FILE" < /dev/null
+              ;;
+            *.js)
+              node --check "$FILE"
+              echo "Syntax OK. Running:"
+              timeout 300 node "$FILE" < /dev/null
+              ;;
+            *.sh)
+              bash -n "$FILE"
+              echo "Syntax OK. Running:"
+              timeout 300 bash "$FILE" < /dev/null
+              ;;
+            *.json)
+              python3 -m json.tool "$FILE" > /dev/null
+              echo "Valid JSON"
+              ;;
+            *.html)
+              python3 - "$FILE" "$RUNNER_TEMP" << 'PY'
+          import pathlib, re, subprocess, sys
+          html = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+          scripts = [body for attrs, body in re.findall(r"<script\b([^>]*)>(.*?)</script\s*>", html, re.S | re.I)
+                     if "src=" not in attrs.lower() and body.strip()
+                     and not re.search(r"type\s*=\s*[\"']?(application/|importmap|text/template)", attrs, re.I)]
+          failed = False
+          for number, body in enumerate(scripts, 1):
+              for suffix in (".js", ".mjs"):
+                  target = pathlib.Path(sys.argv[2], f"script{number}{suffix}")
+                  target.write_text(body, encoding="utf-8")
+                  check = subprocess.run(["node", "--check", str(target)], capture_output=True, text=True)
+                  if check.returncode == 0:
+                      break
+              else:
+                  failed = True
+                  print(f"Script {number} has a syntax error:\n{check.stderr}")
+          print(f"Checked {len(scripts)} inline script(s). The page itself was not opened in a browser.")
+          sys.exit(failed)
+          PY
+              ;;
+            *.md|*.txt)
+              test -s "$FILE" || { echo "File is empty"; exit 1; }
+              echo "Text file: $(wc -l < "$FILE") lines, $(wc -w < "$FILE") words"
+              ;;
+            *) echo "Unsupported file type: $FILE"; exit 1 ;;
+          esac
